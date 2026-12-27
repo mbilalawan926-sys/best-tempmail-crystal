@@ -1,0 +1,41 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mocked:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: crystal-lang/install-crystal@v1
+      - run: crystal tool format --check src spec examples
+      - name: specs against the mock API
+        run: |
+          python3 spec/mock_server.py 8765 &
+          sleep 1
+          crystal spec
+
+  live:
+    name: live API
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: crystal-lang/install-crystal@v1
+      - name: the secret must be present
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: |
+          if [ -z "$BTM_API_KEY" ]; then echo "::error::BEST_TEMPMAIL_KEY is not set on this repository."; exit 1; fi
+      - name: live check
+        env:
+          BTM_API_KEY: ${{ secrets.BEST_TEMPMAIL_KEY }}
+        run: crystal run examples/live_check.cr

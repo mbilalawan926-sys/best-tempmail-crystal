@@ -1,0 +1,8 @@
+name: best_tempmail
+version: 1.0.0
+description: Disposable email inboxes for automated tests. Wait for the signup email, get the code or the link.
+authors:
+  - best-tempmail.com <support@best-tempmail.com>
+crystal: ">= 1.0.0"
+license: MIT
+repository: https://github.com/mbilalawan926-sys/best-tempmail-crystal
