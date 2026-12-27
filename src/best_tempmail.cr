@@ -19,6 +19,8 @@ module BestTempmail
   DEFAULT_BASE_URL = "https://api.best-tempmail.com/v1"
   MAX_SERVER_WAIT  = 50
   POLL_INTERVAL    = 2.seconds
+  DEFAULT_BACKOFF  =  5 # seconds, when a 429 inside a wait gives no Retry-After
+  MAX_BACKOFF      = 30 # a longer Retry-After is a real limit: raise it
 
   FILTERS = %w(from subject q to body exclude_from exclude_subject attachment_name attachment_type
     has_attachments has_code has_link since until)
@@ -322,23 +324,39 @@ module BestTempmail
       start = Time.monotonic
       deadline = start + timeout
 
-      first = call("GET", "#{path}/messages", q)["messages"]?.try(&.as_a?) || [] of JSON::Any
-      return MessageSummary.new(first.first) unless first.empty?
+      first = busy_retry(deadline) { call("GET", "#{path}/messages", q) }
+      list = first.try(&.["messages"]?.try(&.as_a?)) || [] of JSON::Any
+      return MessageSummary.new(list.first) unless list.empty?
 
       while (left = deadline - Time.monotonic) > Time::Span.zero
         if filtered
           sleep(left < POLL_INTERVAL ? left : POLL_INTERVAL)
-          page = call("GET", "#{path}/messages", q)["messages"]?.try(&.as_a?) || [] of JSON::Any
-          return MessageSummary.new(page.first) unless page.empty?
+          page = busy_retry(deadline) { call("GET", "#{path}/messages", q) }
+          list = page.try(&.["messages"]?.try(&.as_a?)) || [] of JSON::Any
+          return MessageSummary.new(list.first) unless list.empty?
         else
           secs = left.total_seconds.ceil.to_i.clamp(1, MAX_SERVER_WAIT)
-          w = call("GET", "#{path}/wait", [{"timeout", secs.to_s}])
+          w = busy_retry(deadline) { call("GET", "#{path}/wait", [{"timeout", secs.to_s}]) }
+          next unless w
           if !(w["timed_out"]?.try(&.as_bool?) || false) && (m = w["message"]?) && m.as_h?
             return MessageSummary.new(m)
           end
         end
       end
       raise NoMessageError.new("best-tempmail: no matching message arrived at #{address} within #{(Time.monotonic - start).total_seconds.round(1)}s")
+    end
+
+    # A short 429 inside a wait (for example too many waits open on one key)
+    # means "try again in a moment", not "give up". Longer limits still raise.
+    # Returns nil after pausing when the server said it is busy.
+    private def busy_retry(deadline : Time::Span, &) : JSON::Any?
+      yield
+    rescue e : ApiError
+      pause = e.retry_after || DEFAULT_BACKOFF
+      raise e unless e.status == 429 && pause <= MAX_BACKOFF
+      left = deadline - Time.monotonic
+      sleep(left < pause.seconds ? left : pause.seconds) if left > Time::Span.zero
+      nil
     end
 
     def wait_for_otp(address : String, timeout : Time::Span = 60.seconds, **filters) : JSON::Any

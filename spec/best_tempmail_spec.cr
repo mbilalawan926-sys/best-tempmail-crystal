@@ -134,6 +134,23 @@ describe BestTempmail::Client do
     waited.should be > 1
   end
 
+  it "pauses and keeps waiting on a short 429, raises a long one" do
+    reset([route("GET", "/wait",
+      {status: 429, json: {error: "Too many concurrent wait requests."}, headers: {"Retry-After" => "1"}},
+      {status: 200, json: {message: summary}}),
+           route("GET", "/messages", listing(EMPTY))])
+    t = Time.monotonic
+    client.wait_for_message(ADDR, 10.seconds).id.should eq "m1"
+    (Time.monotonic - t).should be >= 0.9.seconds
+    waited.should eq 2
+    reset([route("GET", "/wait", {status: 429, json: {error: "Daily limit reached."}, headers: {"Retry-After" => "3600"}}),
+           route("GET", "/messages", listing(EMPTY))])
+    t = Time.monotonic
+    ex = expect_raises(BestTempmail::ApiError) { client.wait_for_message(ADDR, 10.seconds) }
+    ex.status.should eq 429
+    (Time.monotonic - t).should be < 2.seconds
+  end
+
   it "wait_for_code raises when no code could be extracted" do
     reset([route("GET", "/otp", {status: 200, json: {message_id: "m1", code: nil, confidence: "none"}}),
            route("GET", "/messages", listing([summary]))])
